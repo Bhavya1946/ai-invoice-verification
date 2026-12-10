@@ -1,3 +1,4 @@
+
 """Streamlit entry point for the AI Invoice Processor."""
 
 from functools import partial
@@ -7,7 +8,7 @@ import sys
 import pandas as pd
 import streamlit as st
 
-# Keep `streamlit run app.py` beginner-friendly without requiring package installation.
+# Allow imports from the local src directory.
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from invoice_processor.ai_extractor import extract_invoice_with_ai  # noqa: E402
@@ -57,7 +58,12 @@ SUMMARY_COLUMNS = [
     "products_services_summary",
     "confidence_notes",
 ]
-NUMBER_FIELDS = {"net_amount", "tax_amount", "total_amount"}
+
+NUMBER_FIELDS = {
+    "net_amount",
+    "tax_amount",
+    "total_amount",
+}
 
 LINE_ITEM_COLUMNS = [
     "description",
@@ -85,35 +91,52 @@ LINE_ITEM_NUMBER_FIELDS = {
 
 def _display_value(value: object) -> object:
     """Convert typed values into editable table-friendly values."""
-
     if value is None:
         return ""
+
     if hasattr(value, "isoformat"):
         return value.isoformat()  # type: ignore[union-attr]
+
     return value
 
 
 def _clean(value: object, *, numeric: bool = False) -> object:
-    """Turn blank/NaN editor cells into None and coerce numeric cells."""
-
-    if value is None or (not isinstance(value, (list, dict)) and pd.isna(value)):
+    """Convert blank/NaN cells into None and coerce numeric cells."""
+    if value is None:
         return None
+
+    if not isinstance(value, (list, dict)):
+        try:
+            if pd.isna(value):
+                return None
+        except (TypeError, ValueError):
+            pass
+
     if isinstance(value, str) and not value.strip():
         return None
+
     return float(value) if numeric else value
+
+
 def display_processing_metrics(
     result: ProcessedInvoice,
     reviewed: InvoiceData,
 ) -> None:
-    """Display timing, token, cost and review-agreement measurements."""
+    """Display processing time, token, cost, and review metrics."""
 
     metrics = getattr(
         result,
         "processing_metrics",
         ProcessingMetrics(),
     )
-    comparisons = compare_invoice_fields(result.invoice, reviewed)
+
+    comparisons = compare_invoice_fields(
+        result.invoice,
+        reviewed,
+    )
+
     agreement = field_accuracy_percent(comparisons)
+
     corrected_fields = [
         comparison.field_name
         for comparison in comparisons
@@ -162,20 +185,25 @@ def display_processing_metrics(
             )
 
         st.write(f"**Reading method:** {method_display}")
+
         st.write(
             f"**Local extraction time:** "
             f"{metrics.local_extraction_seconds:.4f} seconds"
         )
+
         st.write(
             f"**AI processing time:** "
             f"{metrics.ai_processing_seconds:.4f} seconds"
         )
+
         st.write(f"**Model:** {metrics.model or 'Not recorded'}")
         st.write(f"**Input tokens:** {metrics.input_tokens:,}")
+
         st.write(
             f"**Cached input tokens:** "
             f"{metrics.cached_input_tokens:,}"
         )
+
         st.write(f"**Output tokens:** {metrics.output_tokens:,}")
         st.write(f"**Total tokens:** {metrics.total_tokens:,}")
 
@@ -185,7 +213,9 @@ def display_processing_metrics(
                 + ", ".join(corrected_fields)
             )
         else:
-            st.success("No fields have been corrected during review.")
+            st.success(
+                "No fields have been corrected during review."
+            )
 
 
 def review_invoice(
@@ -195,37 +225,53 @@ def review_invoice(
     *,
     profile: CustomerProfile,
 ) -> ProcessedInvoice | None:
-    """Render editable fields and return the current reviewed invoice."""
+    """Render editable invoice fields and validate the reviewed invoice."""
 
     invoice = result.invoice
-    # Streamlit can retain objects created before a code reload. Fall back to the
-    # text stored by the earlier PDF-preview stage for those existing sessions.
-    source_text = getattr(result, "source_text", fallback_source_text)
+
+    source_text = getattr(
+        result,
+        "source_text",
+        fallback_source_text,
+    )
+
     st.subheader(result.source_filename)
+
     st.caption(
         f"Validation profile: {profile.display_name}"
     )
+
     summary = pd.DataFrame(
         [
             {
-                field: _display_value(getattr(invoice, field, None))
+                field: _display_value(
+                    getattr(invoice, field, None)
+                )
                 for field in SUMMARY_COLUMNS
             }
         ]
     )
+
     edited_summary = st.data_editor(
         summary,
         key=f"summary_{index}",
         hide_index=True,
         use_container_width=True,
         column_config={
-            "net_amount": st.column_config.NumberColumn(format="%.2f"),
-            "tax_amount": st.column_config.NumberColumn(format="%.2f"),
-            "total_amount": st.column_config.NumberColumn(format="%.2f"),
+            "net_amount": st.column_config.NumberColumn(
+                format="%.2f"
+            ),
+            "tax_amount": st.column_config.NumberColumn(
+                format="%.2f"
+            ),
+            "total_amount": st.column_config.NumberColumn(
+                format="%.2f"
+            ),
         },
     )
 
     st.markdown("**Invoice line items**")
+
     st.caption(
         "Review the extracted products and services. "
         "You can add or remove rows."
@@ -238,6 +284,7 @@ def review_invoice(
         }
         for item in getattr(invoice, "line_items", [])
     ]
+
     line_items_dataframe = pd.DataFrame(
         line_item_rows,
         columns=LINE_ITEM_COLUMNS,
@@ -297,6 +344,7 @@ def review_invoice(
 
     try:
         row = edited_summary.iloc[0].to_dict()
+
         cleaned_summary = {
             field: _clean(
                 row.get(field),
@@ -316,6 +364,7 @@ def review_invoice(
                 for field in LINE_ITEM_COLUMNS
             }
 
+            # Ignore completely empty rows.
             if all(
                 value is None
                 for value in item_values.values()
@@ -330,24 +379,39 @@ def review_invoice(
             )
 
         cleaned_summary["line_items"] = cleaned_line_items
-        reviewed = InvoiceData.model_validate(cleaned_summary)
+
+        reviewed = InvoiceData.model_validate(
+            cleaned_summary
+        )
+
     except (ValueError, TypeError) as exc:
-        st.error(f"Please correct an invalid value: {exc}")
+        st.error(
+            f"Please correct an invalid value: {exc}"
+        )
         return None
 
+    # Validate the corrected invoice.
     issues = validate_invoice(
         reviewed,
         source_text,
         profile=profile,
     )
+
     if not issues:
         st.success("Validation passed.")
     else:
         for issue in issues:
             message = f"{issue.field}: {issue.message}"
-            st.error(message) if issue.severity == "error" else st.warning(message)
-    display_processing_metrics(result, reviewed)
 
+            if issue.severity == "error":
+                st.error(message)
+            else:
+                st.warning(message)
+
+    display_processing_metrics(
+        result,
+        reviewed,
+    )
 
     return ProcessedInvoice(
         source_filename=result.source_filename,
@@ -363,25 +427,53 @@ def review_invoice(
 
 
 def main() -> None:
-    st.set_page_config(page_title="AI Invoice Processor", page_icon="🧾", layout="wide")
+    """Run the Streamlit application."""
+
+    st.set_page_config(
+        page_title="AI Invoice Processor",
+        page_icon="🧾",
+        layout="wide",
+    )
+
     st.title("🧾 AI Invoice Processor")
+
     st.write(
-    "Upload PDF invoices, extract structured fields with AI, review the values, "
-    "and download the results. Scanned PDFs are processed locally with OCR when needed."
-)
+        "Upload PDF invoices, extract structured fields with AI, "
+        "review the values, and download the results. "
+        "Scanned PDFs are processed locally with OCR when needed."
+    )
 
     settings = load_settings()
+
+    # Store the extraction and processing results in Streamlit session state.
+    if "extracted_documents" not in st.session_state:
+        st.session_state["extracted_documents"] = []
+
+    if "extraction_errors" not in st.session_state:
+        st.session_state["extraction_errors"] = []
+
+    if "processed_invoices" not in st.session_state:
+        st.session_state["processed_invoices"] = []
+
+    if "processing_errors" not in st.session_state:
+        st.session_state["processing_errors"] = []
+
+    # Sidebar settings and PDF upload.
     with st.sidebar:
         st.header("Settings")
-        api_key = st.text_input(
-            "OpenAI API key",
-            value=settings.openai_api_key,
-            type="password",
-            help="Used for this local session. You can also set OPENAI_API_KEY in .env.",
+
+        st.info(
+            "AI runs locally using Ollama. No API key required."
         )
+
+        default_model = (
+            getattr(settings, "model", None)
+            or "llama3.2:3b"
+        )
+
         model = st.text_input(
-            "Model",
-            value=settings.openai_model,
+            "Local Ollama model",
+            value=default_model,
         )
 
         selected_profile_key = st.selectbox(
@@ -395,57 +487,97 @@ def main() -> None:
                 "during validation."
             ),
         )
+
         selected_profile = CUSTOMER_PROFILES[
             selected_profile_key
         ]
 
         st.caption(selected_profile.description)
+
         st.caption(
-            "Invoice text is sent to the selected OpenAI model. "
-            "API response storage is disabled."
+            "Invoice text is processed locally using Ollama."
         )
 
-    uploads = st.file_uploader(
-        "Choose one or more PDF invoices",
-        type=["pdf"],
-        accept_multiple_files=True,
-    )
+        uploads = st.file_uploader(
+            "Choose one or more PDF invoices",
+            type=["pdf"],
+            accept_multiple_files=True,
+        )
 
-    if st.button("1. Extract and preview text", type="primary", disabled=not uploads):
-        extracted_documents: list[ExtractedInvoice] = []
-        errors: list[str] = []
-        with st.spinner("Reading PDF text locally..."):
-            for upload in uploads:
-                try:
-                    extracted_documents.append(
-                        extract_invoice_text(upload.getvalue(), upload.name)
-                    )
-                except Exception as exc:
-                    errors.append(f"{upload.name}: {exc}")
-        st.session_state["extracted_documents"] = extracted_documents
-        st.session_state["extraction_errors"] = errors
-        st.session_state.pop("processed_invoices", None)
-        st.session_state.pop("processing_errors", None)
+        extract_clicked = st.button(
+            "1. Extract and preview text",
+            type="primary",
+            disabled=not uploads,
+        )
 
-    for error in st.session_state.get("extraction_errors", []):
+        if extract_clicked:
+            extracted_documents: list[ExtractedInvoice] = []
+            errors: list[str] = []
+
+            with st.spinner(
+                "Reading PDF text locally..."
+            ):
+                for upload in uploads:
+                    try:
+                        document = extract_invoice_text(
+                            upload.getvalue(),
+                            upload.name,
+                        )
+                        extracted_documents.append(document)
+
+                    except Exception as exc:
+                        errors.append(
+                            f"{upload.name}: {exc}"
+                        )
+
+            st.session_state["extracted_documents"] = (
+                extracted_documents
+            )
+
+            st.session_state["extraction_errors"] = errors
+
+            # Clear results from the previous batch.
+            st.session_state["processed_invoices"] = []
+            st.session_state["processing_errors"] = []
+
+    # Display PDF extraction errors.
+    for error in st.session_state["extraction_errors"]:
         st.error(error)
 
-    extracted_documents = st.session_state.get("extracted_documents", [])
+    extracted_documents = st.session_state[
+        "extracted_documents"
+    ]
+
+    # Preview extracted text before sending it to the local AI model.
     if extracted_documents:
         st.divider()
         st.header("Check the extracted text")
+
         st.info(
-            "This text was read locally and has not been sent to AI. Confirm that "
-            "supplier names, invoice numbers, dates, currencies, and totals are readable."
+            "This text was read locally and has not been sent to AI. "
+            "Confirm that supplier names, invoice numbers, dates, "
+            "currencies, and totals are readable."
         )
-        for index, document in enumerate(extracted_documents):
-            with st.expander(document.source_filename, expanded=index == 0):
+
+        for index, document in enumerate(
+            extracted_documents
+        ):
+            with st.expander(
+                document.source_filename,
+                expanded=index == 0,
+            ):
                 if document.extraction_method == "ocr":
-                    st.caption("Reading method: Local OCR (Tesseract)")
+                    st.caption(
+                        "Reading method: Local OCR (Tesseract)"
+                    )
                 else:
-                    st.caption("Reading method: Digital text extraction")
+                    st.caption(
+                        "Reading method: Digital text extraction"
+                    )
+
                 preview_limit = 4_000
                 preview = document.text[:preview_limit]
+
                 st.text_area(
                     "Extracted text preview",
                     value=preview,
@@ -453,42 +585,79 @@ def main() -> None:
                     disabled=True,
                     key=f"preview_{index}",
                 )
+
                 if len(document.text) > preview_limit:
                     st.caption(
                         f"Showing the first {preview_limit:,} of "
                         f"{len(document.text):,} characters."
                     )
                 else:
-                    st.caption(f"Showing all {len(document.text):,} extracted characters.")
+                    st.caption(
+                        f"Showing all {len(document.text):,} "
+                        "extracted characters."
+                    )
 
-        if st.button("2. Continue with AI extraction"):
-            if not api_key:
-                st.error("Add an OpenAI API key in the sidebar before using AI extraction.")
-            else:
-                results: list[ProcessedInvoice] = []
-                errors: list[str] = []
-                ai_extractor = partial(extract_invoice_with_ai, api_key=api_key, model=model)
-                with st.spinner("Extracting structured invoice fields with AI..."):
-                    for document in extracted_documents:
-                        try:
-                            results.append(process_extracted_invoice(document, ai_extractor))
-                        except Exception as exc:
-                            errors.append(f"{document.source_filename}: {exc}")
-                st.session_state["processed_invoices"] = results
-                st.session_state["processing_errors"] = errors
+    # The AI extraction button belongs to main(), outside the sidebar.
+    st.subheader("Process invoices")
 
-    for error in st.session_state.get("processing_errors", []):
+    ai_extract_clicked = st.button(
+        "2. Continue with AI extraction",
+        disabled=not extracted_documents,
+        type="primary",
+    )
+
+    if ai_extract_clicked:
+        results: list[ProcessedInvoice] = []
+        errors: list[str] = []
+
+        ai_extractor = partial(
+            extract_invoice_with_ai,
+            model=model,
+        )
+
+        with st.spinner(
+            "Extracting invoices with local Ollama AI..."
+        ):
+            for document in extracted_documents:
+                try:
+                    result = process_extracted_invoice(
+                        document,
+                        ai_extractor,
+                    )
+                    results.append(result)
+
+                except Exception as exc:
+                    errors.append(
+                        f"{document.source_filename}: {exc}"
+                    )
+
+        st.session_state["processed_invoices"] = results
+        st.session_state["processing_errors"] = errors
+
+    # Display AI-processing errors.
+    for error in st.session_state["processing_errors"]:
         st.error(error)
 
-    results = st.session_state.get("processed_invoices", [])
+    results = st.session_state["processed_invoices"]
+
+    # Review extracted invoices.
     if results:
         st.divider()
         st.header("Review extracted values")
-        st.info("Edit any field that needs correction. Validation updates automatically.")
-        reviewed_results = []
+
+        st.info(
+            "Edit any field that needs correction. "
+            "Validation updates automatically."
+        )
+
+        reviewed_results: list[ProcessedInvoice] = []
+        st.session_state["reviewed_invoices"] = {}
+
         source_text_by_filename = {
-            document.source_filename: document.text for document in extracted_documents
+            document.source_filename: document.text
+            for document in extracted_documents
         }
+
         for index, result in enumerate(results):
             with st.container(border=True):
                 reviewed = review_invoice(
@@ -500,11 +669,20 @@ def main() -> None:
                     ),
                     profile=selected_profile,
                 )
+
                 if reviewed is not None:
                     reviewed_results.append(reviewed)
 
+                    st.session_state["reviewed_invoices"][
+                        result.source_filename
+                    ] = reviewed
+
+        # Only run duplicate detection and exports when all invoices validate
+        # structurally and have been returned from the review function.
         if len(reviewed_results) == len(results):
-            duplicates = find_duplicate_invoices(reviewed_results)
+            duplicates = find_duplicate_invoices(
+                reviewed_results
+            )
 
             st.subheader("Duplicate invoice check")
 
@@ -514,12 +692,13 @@ def main() -> None:
                         f"Possible duplicate: "
                         f"{duplicate.duplicate_filename} matches "
                         f"{duplicate.original_filename}. "
-                        "They have the same supplier identity and "
-                        "invoice number."
+                        "They have the same supplier identity "
+                        "and invoice number."
                     )
             else:
                 st.success(
-                    "No duplicate invoices were detected in this batch."
+                    "No duplicate invoices were detected "
+                    "in this batch."
                 )
 
             st.subheader("Export reviewed results")
@@ -534,7 +713,9 @@ def main() -> None:
             with csv_column:
                 st.download_button(
                     "Download invoice CSV",
-                    data=to_csv_bytes(reviewed_results),
+                    data=to_csv_bytes(
+                        reviewed_results
+                    ),
                     file_name="invoice_results.csv",
                     mime="text/csv",
                     use_container_width=True,

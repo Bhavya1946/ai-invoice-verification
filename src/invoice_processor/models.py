@@ -103,3 +103,61 @@ class ProcessedInvoice(BaseModel):
     processing_metrics: ProcessingMetrics = Field(
         default_factory=ProcessingMetrics
     )
+class PurchaseOrderLineItem(BaseModel):
+    """One item extracted from a purchase order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str
+    quantity: float | None = None
+    unit: str | None = None
+    unit_price: float | None = None
+    total_amount: float | None = None
+
+
+class PurchaseOrderData(BaseModel):
+    """Structured purchase order data extracted by AI."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    purchase_order_number: str | None = None
+    supplier_name: str | None = None
+    order_date: date | None = None
+    currency: str | None = None
+    total_amount: float | None = None
+
+    line_items: list[PurchaseOrderLineItem] = Field(
+        default_factory=list
+    )
+
+    confidence_notes: str | None = None
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_currency(cls, value: str | None) -> str | None:
+        return value.strip().upper() if value else None
+class GRNLineItem(BaseModel):
+    """One item recorded in a goods receipt note."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str
+    quantity_received: float | None = None
+    unit: str | None = None
+
+
+class GRNData(BaseModel):
+    """Structured goods receipt note data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    grn_number: str | None = None
+    purchase_order_number: str | None = None
+    supplier_name: str | None = None
+    received_date: date | None = None
+
+    line_items: list[GRNLineItem] = Field(
+        default_factory=list
+    )
+
+    confidence_notes: str | None = None

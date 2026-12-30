@@ -11,8 +11,16 @@ import streamlit as st
 # Allow imports from the local src directory.
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
-from invoice_processor.ai_extractor import extract_invoice_with_ai  # noqa: E402
+from invoice_processor.ai_extractor import (
+    extract_invoice_with_ai,
+    extract_purchase_order_with_ai,
+    extract_grn_with_ai,
+) # noqa: E402
 from invoice_processor.config import load_settings  # noqa: E402
+from invoice_processor.database import (
+    find_previous_invoice,
+    save_invoice_history,
+)
 from invoice_processor.customer_profiles import (  # noqa: E402
     CUSTOMER_PROFILES,
     CustomerProfile,
@@ -36,12 +44,17 @@ from invoice_processor.models import (  # noqa: E402
     InvoiceLineItem,
     ProcessedInvoice,
     ProcessingMetrics,
+    PurchaseOrderData,
+    GRNData,
 )
 from invoice_processor.validation import validate_invoice  # noqa: E402
-from invoice_processor.workflow import (  # noqa: E402
+from invoice_processor.workflow import (
     extract_invoice_text,
     process_extracted_invoice,
+    process_purchase_order,
+    process_grn,
 )
+from invoice_processor.reconciliation import reconcile_documents
 
 
 SUMMARY_COLUMNS = [
@@ -91,6 +104,7 @@ LINE_ITEM_NUMBER_FIELDS = {
 
 def _display_value(value: object) -> object:
     """Convert typed values into editable table-friendly values."""
+
     if value is None:
         return ""
 
@@ -102,6 +116,7 @@ def _display_value(value: object) -> object:
 
 def _clean(value: object, *, numeric: bool = False) -> object:
     """Convert blank/NaN cells into None and coerce numeric cells."""
+
     if value is None:
         return None
 
@@ -380,9 +395,7 @@ def review_invoice(
 
         cleaned_summary["line_items"] = cleaned_line_items
 
-        reviewed = InvoiceData.model_validate(
-            cleaned_summary
-        )
+        reviewed = InvoiceData.model_validate(cleaned_summary)
 
     except (ValueError, TypeError) as exc:
         st.error(
@@ -395,6 +408,9 @@ def review_invoice(
         reviewed,
         source_text,
         profile=profile,
+    )
+    st.session_state[f"verification_status_{index}"] = (
+        "verified" if not issues else "review"
     )
 
     if not issues:
@@ -438,14 +454,14 @@ def main() -> None:
     st.title("🧾 AI Invoice Processor")
 
     st.write(
-        "Upload PDF invoices, extract structured fields with AI, "
-        "review the values, and download the results. "
-        "Scanned PDFs are processed locally with OCR when needed."
+        "Upload PDF, JPG, JPEG or PNG invoices, extract structured "
+        "fields with AI, review the values, and download the results. "
+        "Scanned PDFs and images are processed locally with OCR when needed."
     )
 
     settings = load_settings()
 
-    # Store the extraction and processing results in Streamlit session state.
+    # Store extraction and processing results in Streamlit session state.
     if "extracted_documents" not in st.session_state:
         st.session_state["extracted_documents"] = []
 
@@ -458,21 +474,31 @@ def main() -> None:
     if "processing_errors" not in st.session_state:
         st.session_state["processing_errors"] = []
 
-    # Sidebar settings and PDF upload.
+    if "invoice_history_saved" not in st.session_state:
+        st.session_state["invoice_history_saved"] = False
+    if "processed_purchase_orders" not in st.session_state:
+        st.session_state["processed_purchase_orders"] = []
+    if "processed_grns" not in st.session_state:
+        st.session_state["processed_grns"] = []
+
+    if "grn_errors" not in st.session_state:
+        st.session_state["grn_errors"] = []
+
+    if "purchase_order_errors" not in st.session_state:
+        st.session_state["purchase_order_errors"] = []
+
+    # Sidebar settings and document upload.
     with st.sidebar:
         st.header("Settings")
 
         st.info(
-            "AI runs locally using Ollama. No API key required."
+            "AI runs using Google Gemini Cloud API."
         )
 
-        default_model = (
-            getattr(settings, "model", None)
-            or "llama3.2:3b"
-        )
+        default_model = settings.gemini_model
 
         model = st.text_input(
-            "Local Ollama model",
+            "Gemini model",
             value=default_model,
         )
 
@@ -495,12 +521,12 @@ def main() -> None:
         st.caption(selected_profile.description)
 
         st.caption(
-            "Invoice text is processed locally using Ollama."
+            "Invoice text is sent to Google's Gemini API for AI extraction."
         )
 
         uploads = st.file_uploader(
-            "Choose one or more PDF invoices",
-            type=["pdf"],
+            "Choose one or more invoices (PDF, JPG, JPEG, PNG)",
+            type=["pdf", "jpg", "jpeg", "png"],
             accept_multiple_files=True,
         )
 
@@ -509,13 +535,100 @@ def main() -> None:
             type="primary",
             disabled=not uploads,
         )
+        st.divider()
+        st.subheader("Purchase Order Upload")
+
+        po_uploads = st.file_uploader(
+            "Upload purchase orders (PDF, JPG, JPEG, PNG)",
+            type=["pdf", "jpg", "jpeg", "png"],
+            accept_multiple_files=True,
+            key="purchase_order_uploads",
+        )
+
+        process_po_clicked = st.button(
+            "Extract Purchase Orders using AI",
+            disabled=not po_uploads,
+        )
+
+        if process_po_clicked:
+            po_results = []
+            po_errors = []
+
+            po_extractor = partial(
+                extract_purchase_order_with_ai,
+                api_key=settings.gemini_api_key,
+                model=model,
+            )
+
+            with st.spinner("Extracting purchase orders using Gemini..."):
+                for upload in po_uploads:
+                    try:
+                        result = process_purchase_order(
+                            upload.getvalue(),
+                            upload.name,
+                            po_extractor,
+                        )
+                        po_results.append(
+                            (upload.name, result)
+                        )
+
+                    except Exception as exc:
+                        po_errors.append(
+                            f"{upload.name}: {exc}"
+                        )
+
+            st.session_state["processed_purchase_orders"] = (
+                po_results
+            )
+            st.session_state["purchase_order_errors"] = (
+                po_errors
+            )
+        st.divider()
+        st.subheader("Goods Receipt Note Upload")
+
+        grn_uploads = st.file_uploader(
+            "Upload GRNs (PDF, JPG, JPEG, PNG)",
+            type=["pdf", "jpg", "jpeg", "png"],
+            accept_multiple_files=True,
+            key="grn_uploads",
+        )
+
+        process_grn_clicked = st.button(
+            "Extract GRNs using AI",
+            disabled=not grn_uploads,
+        )
+
+        if process_grn_clicked:
+            grn_results = []
+            grn_errors = []
+
+            grn_extractor = partial(
+                extract_grn_with_ai,
+                api_key=settings.gemini_api_key,
+                model=model,
+            )
+
+            with st.spinner("Extracting GRNs using Gemini..."):
+                for upload in grn_uploads:
+                    try:
+                        result = process_grn(
+                            upload.getvalue(),
+                            upload.name,
+                            grn_extractor,
+                        )
+                        grn_results.append((upload.name, result))
+                    except Exception as exc:
+                        grn_errors.append(f"{upload.name}: {exc}")
+
+            st.session_state["processed_grns"] = grn_results
+            st.session_state["grn_errors"] = grn_errors
 
         if extract_clicked:
             extracted_documents: list[ExtractedInvoice] = []
             errors: list[str] = []
 
             with st.spinner(
-                "Reading PDF text locally..."
+                "Reading invoice documents locally..."
             ):
                 for upload in uploads:
                     try:
@@ -539,8 +652,79 @@ def main() -> None:
             # Clear results from the previous batch.
             st.session_state["processed_invoices"] = []
             st.session_state["processing_errors"] = []
+            st.session_state["invoice_history_saved"] = False
+    # Display purchase order extraction results.
+        # Display purchase order extraction results.
+    st.divider()
+    st.header("Purchase Order Results")
 
-    # Display PDF extraction errors.
+    
+    
+          
+
+    for error in st.session_state["purchase_order_errors"]:
+        st.error(error)
+
+    for filename, po in st.session_state["processed_purchase_orders"]:
+        with st.expander(filename, expanded=True):
+            st.write("**PO Number:**", po.purchase_order_number)
+            st.write("**Supplier:**", po.supplier_name)
+            st.write("**Order Date:**", str(po.order_date or "Not found"))
+            st.write("**Currency:**", po.currency or "Not found")
+            st.write("**Total Amount:**", po.total_amount)
+
+            st.write("**PO Line Items**")
+
+            if po.line_items:
+                st.dataframe(
+                    pd.DataFrame(
+                        [item.model_dump(mode="json") for item in po.line_items]
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.warning("No line items were extracted.")
+
+            if po.confidence_notes:
+                st.caption(po.confidence_notes)
+        # Display GRN extraction results.
+    st.divider()
+    st.header("Goods Receipt Note Results")
+
+    for error in st.session_state["grn_errors"]:
+        st.error(error)
+
+    for filename, grn in st.session_state["processed_grns"]:
+        with st.expander(filename, expanded=True):
+            st.write("**GRN Number:**", grn.grn_number)
+            st.write(
+                "**PO Number:**",
+                grn.purchase_order_number,
+            )
+            st.write("**Supplier:**", grn.supplier_name)
+            st.write(
+                "**Received Date:**",
+                str(grn.received_date or "Not found"),
+            )
+
+            st.write("**Received Items**")
+
+            if grn.line_items:
+                st.dataframe(
+                    pd.DataFrame([
+                        item.model_dump(mode="json")
+                        for item in grn.line_items
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.warning("No GRN line items were extracted.")
+
+            if grn.confidence_notes:
+                st.caption(grn.confidence_notes)
+    # Display document extraction errors.
     for error in st.session_state["extraction_errors"]:
         st.error(error)
 
@@ -548,20 +732,12 @@ def main() -> None:
         "extracted_documents"
     ]
 
-    # Preview extracted text before sending it to the local AI model.
+    # Preview extracted text before sending it to AI.
     if extracted_documents:
         st.divider()
         st.header("Check the extracted text")
 
-        st.info(
-            "This text was read locally and has not been sent to AI. "
-            "Confirm that supplier names, invoice numbers, dates, "
-            "currencies, and totals are readable."
-        )
-
-        for index, document in enumerate(
-            extracted_documents
-        ):
+        for index, document in enumerate(extracted_documents):
             with st.expander(
                 document.source_filename,
                 expanded=index == 0,
@@ -597,7 +773,7 @@ def main() -> None:
                         "extracted characters."
                     )
 
-    # The AI extraction button belongs to main(), outside the sidebar.
+    # AI extraction button.
     st.subheader("Process invoices")
 
     ai_extract_clicked = st.button(
@@ -612,11 +788,12 @@ def main() -> None:
 
         ai_extractor = partial(
             extract_invoice_with_ai,
+            api_key=settings.gemini_api_key,
             model=model,
         )
 
         with st.spinner(
-            "Extracting invoices with local Ollama AI..."
+            "Extracting invoices using Gemini AI..."
         ):
             for document in extracted_documents:
                 try:
@@ -677,9 +854,61 @@ def main() -> None:
                         result.source_filename
                     ] = reviewed
 
-        # Only run duplicate detection and exports when all invoices validate
-        # structurally and have been returned from the review function.
+        # Run duplicate detection and exports after review.
         if len(reviewed_results) == len(results):
+            # Three-way reconciliation.
+            st.divider()
+            st.header("Three-Way Reconciliation")
+
+            if (
+                reviewed_results
+                and st.session_state["processed_purchase_orders"]
+                and st.session_state["processed_grns"]
+            ):
+                invoice = reviewed_results[0].invoice
+                purchase_order = (
+                    st.session_state["processed_purchase_orders"][0][1]
+                )
+                grn = st.session_state["processed_grns"][0][1]
+
+                reconciliation = reconcile_documents(
+                    invoice,
+                    purchase_order,
+                    grn,
+                )
+                st.write("Invoice PO Number:", invoice.purchase_order_number)
+                st.write("Purchase Order Number:", purchase_order.purchase_order_number)
+                st.write("GRN PO Number:", grn.purchase_order_number)
+
+                if reconciliation["status"] == "VERIFIED":
+                    st.success("Three-way reconciliation passed!")
+                else:
+                    st.warning("Reconciliation requires manual review.")
+
+                st.write("**Document checks**")
+                st.dataframe(
+                    pd.DataFrame(reconciliation["checks"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                st.write("**Line-item comparison**")
+                st.dataframe(
+                    pd.DataFrame(reconciliation["items"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                if reconciliation["issues"]:
+                    st.write("**Issues found**")
+                    for issue in reconciliation["issues"]:
+                        st.warning(issue)
+
+            else:
+                st.info(
+                    "Upload and extract at least one invoice, "
+                    "one purchase order and one GRN to run reconciliation."
+                )
             duplicates = find_duplicate_invoices(
                 reviewed_results
             )
@@ -700,9 +929,125 @@ def main() -> None:
                     "No duplicate invoices were detected "
                     "in this batch."
                 )
+            # Check previously saved invoices in SQLite history.
+            st.subheader("Previous invoice history")
+
+            for index, reviewed in enumerate(reviewed_results):
+                previous = find_previous_invoice(
+                    reviewed.invoice
+                )
+
+                if previous is None:
+                    st.success(
+                        f"{reviewed.source_filename}: "
+                        "No previous invoice record found."
+                    )
+                    continue
+
+                st.warning(
+                    f"{reviewed.source_filename}: "
+                    "A matching invoice was found in history."
+                )
+
+                st.write(
+                    f"**Previous file:** "
+                    f"{previous.source_filename}"
+                )
+                st.write(
+                    f"**Previous verification status:** "
+                    f"{previous.verification_status}"
+                )
+                st.write(
+                    f"**Payment status:** "
+                    f"{previous.payment_status}"
+                )
+
+                if (
+                    previous.verification_status == "verified"
+                    and previous.payment_status == "unpaid"
+                ):
+                    st.info(
+                        "This invoice was verified earlier. "
+                        "Would you like to verify it again?"
+                    )
+
+                    st.radio(
+                        "Choose whether to continue:",
+                        ["Verify again", "Skip this invoice"],
+                        key=f"history_choice_{index}",
+                    )
+
+                elif previous.payment_status in {
+                    "paid",
+                    "processing",
+                }:
+                    st.warning(
+                        "This invoice was already paid or is "
+                        "being processed for payment. "
+                        "It requires manual review."
+                    )
+            st.subheader("Save invoice history")
+
+            if st.button(
+            "Save reviewed invoices to database",
+             key="save_invoice_history",
+            type="primary",
+             disabled=st.session_state["invoice_history_saved"],):
+                saved_count = 0
+                skipped_count = 0
+
+                for index, reviewed in enumerate(reviewed_results):
+                    previous = find_previous_invoice(reviewed.invoice)
+
+                    # Respect the user's choice for previously verified invoices.
+                    if (
+                        previous
+                        and previous.verification_status == "verified"
+                        and previous.payment_status == "unpaid"
+                    ):
+                        choice = st.session_state.get(
+                            f"history_choice_{index}",
+                            "Verify again",
+                        )
+
+                        if choice == "Skip this invoice":
+                            skipped_count += 1
+                            continue
+
+                    status = st.session_state.get(
+                        f"verification_status_{index}",
+                        "review",
+                    )
+
+                    payment_status = "unpaid"
+
+                    # Previously paid or processing invoices need manual review.
+                    if previous and previous.payment_status in {
+                        "paid",
+                        "processing",
+                    }:
+                        status = "review"
+                        payment_status = previous.payment_status
+
+                    save_invoice_history(
+                        reviewed.source_filename,
+                        reviewed.invoice,
+                        verification_status=status,
+                        payment_status=payment_status,
+                    )
+
+                    saved_count += 1
+                st.session_state["invoice_history_saved"] = True
+                st.success(
+                    f"Saved {saved_count} invoice record(s)."
+                )
+
+                if skipped_count:
+                    st.info(
+                        f"Skipped {skipped_count} previously verified invoice(s)."
+                    )
 
             st.subheader("Export reviewed results")
-
             (
                 csv_column,
                 line_items_column,
@@ -713,9 +1058,7 @@ def main() -> None:
             with csv_column:
                 st.download_button(
                     "Download invoice CSV",
-                    data=to_csv_bytes(
-                        reviewed_results
-                    ),
+                    data=to_csv_bytes(reviewed_results),
                     file_name="invoice_results.csv",
                     mime="text/csv",
                     use_container_width=True,
@@ -724,9 +1067,7 @@ def main() -> None:
             with line_items_column:
                 st.download_button(
                     "Download line-item CSV",
-                    data=to_line_items_csv_bytes(
-                        reviewed_results
-                    ),
+                    data=to_line_items_csv_bytes(reviewed_results),
                     file_name="invoice_line_items.csv",
                     mime="text/csv",
                     use_container_width=True,

@@ -1,3 +1,4 @@
+
 """Application configuration loaded from environment variables."""
 
 from dataclasses import dataclass
@@ -8,17 +9,21 @@ from dotenv import load_dotenv
 
 @dataclass(frozen=True)
 class Settings:
-    """Small, explicit collection of settings used by the application."""
+    """Settings used by the application."""
 
-    openai_api_key: str
-    openai_model: str
+    gemini_api_key: str
+    gemini_model: str
 
 
 def load_settings() -> Settings:
-    """Load local settings, allowing a .env file during development."""
+    """Load Gemini settings from environment variables."""
 
     load_dotenv()
+
     return Settings(
-        openai_api_key=os.getenv("OPENAI_API_KEY", ""),
-        openai_model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+        gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
+        gemini_model=os.getenv(
+            "GEMINI_MODEL",
+            "gemini-2.5-flash",
+        ),
     )

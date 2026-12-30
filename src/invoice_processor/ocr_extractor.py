@@ -1,9 +1,12 @@
-"""Local OCR extraction for scanned PDF invoices."""
+
+"""Local OCR extraction for scanned PDFs and image documents."""
 
 import os
+from io import BytesIO
 from pathlib import Path
 
 import pymupdf
+from PIL import Image
 
 
 class OCRExtractionError(ValueError):
@@ -30,17 +33,18 @@ def _find_tessdata() -> Path:
     )
 
 
-def extract_text_with_ocr(
-    pdf_bytes: bytes,
+def _run_ocr(
+    document_bytes: bytes,
+    filetype: str,
     *,
-    languages: str = "eng+ron",
+    languages: str = "eng",
     dpi: int = 300,
     tessdata_path: str | Path | None = None,
 ) -> str:
-    """Extract text from every PDF page using local Tesseract OCR."""
+    """Run OCR on a PDF or image document."""
 
-    if not pdf_bytes:
-        raise OCRExtractionError("The uploaded PDF is empty.")
+    if not document_bytes:
+        raise OCRExtractionError("The uploaded document is empty.")
 
     tessdata = Path(tessdata_path) if tessdata_path else _find_tessdata()
 
@@ -52,9 +56,15 @@ def extract_text_with_ocr(
     extracted_pages: list[str] = []
 
     try:
-        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+        with pymupdf.open(
+            stream=document_bytes,
+            filetype=filetype,
+        ) as document:
+
             if document.page_count == 0:
-                raise OCRExtractionError("The PDF contains no pages.")
+                raise OCRExtractionError(
+                    "The document contains no pages."
+                )
 
             for page_number, page in enumerate(document, start=1):
                 text_page = page.get_textpage_ocr(
@@ -63,6 +73,7 @@ def extract_text_with_ocr(
                     full=True,
                     tessdata=str(tessdata),
                 )
+
                 page_text = page.get_text(
                     "text",
                     textpage=text_page,
@@ -76,7 +87,9 @@ def extract_text_with_ocr(
     except OCRExtractionError:
         raise
     except Exception as exc:
-        raise OCRExtractionError(f"Local OCR failed: {exc}") from exc
+        raise OCRExtractionError(
+            f"Local OCR failed: {exc}"
+        ) from exc
 
     combined_text = "\n\n".join(extracted_pages).strip()
 
@@ -86,3 +99,58 @@ def extract_text_with_ocr(
         )
 
     return combined_text
+
+
+def extract_text_with_ocr(
+    pdf_bytes: bytes,
+    *,
+    languages: str = "eng",
+    dpi: int = 300,
+    tessdata_path: str | Path | None = None,
+) -> str:
+    """Extract text from every scanned PDF page using OCR."""
+
+    return _run_ocr(
+        pdf_bytes,
+        "pdf",
+        languages=languages,
+        dpi=dpi,
+        tessdata_path=tessdata_path,
+    )
+
+
+def extract_text_from_image_with_ocr(
+    image_bytes: bytes,
+    *,
+   languages: str = "eng",
+    dpi: int = 300,
+    tessdata_path: str | Path | None = None,
+) -> str:
+    """Extract text from JPG, JPEG or PNG images using OCR."""
+
+    if not image_bytes:
+        raise OCRExtractionError("The uploaded image is empty.")
+
+    try:
+        with Image.open(BytesIO(image_bytes)) as image:
+            image.load()
+
+            # Convert the image into a consistent PNG format.
+            image = image.convert("RGB")
+
+            image_buffer = BytesIO()
+            image.save(image_buffer, format="PNG")
+            png_bytes = image_buffer.getvalue()
+
+    except Exception as exc:
+        raise OCRExtractionError(
+            f"The uploaded image could not be read: {exc}"
+        ) from exc
+
+    return _run_ocr(
+        png_bytes,
+        "png",
+        languages=languages,
+        dpi=dpi,
+        tessdata_path=tessdata_path,
+    )

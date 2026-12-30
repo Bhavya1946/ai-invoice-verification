@@ -1,3 +1,4 @@
+
 """Framework-independent invoice processing workflow."""
 
 from collections.abc import Callable
@@ -9,24 +10,39 @@ from .models import (
     InvoiceData,
     ProcessedInvoice,
     ProcessingMetrics,
+    PurchaseOrderData,
+    GRNData,
 )
-from .pdf_extractor import extract_text_from_pdf_with_method
+from .document_extractor import extract_document_text
 
 
 AIExtractor = Callable[
     [str],
     InvoiceData | AIExtractionResult,
 ]
+PurchaseOrderAIExtractor = Callable[
+    [str],
+    PurchaseOrderData,
+]
+GRNAIExtractor = Callable[
+    [str],
+    GRNData,
+]
 
 
 def extract_invoice_text(
-    pdf_bytes: bytes,
+    file_bytes: bytes,
     filename: str,
 ) -> ExtractedInvoice:
-    """Extract PDF text locally and record its method and duration."""
+    """Extract text from PDF or image invoices."""
 
     started_at = perf_counter()
-    text, extraction_method = extract_text_from_pdf_with_method(pdf_bytes)
+
+    text, extraction_method = extract_document_text(
+        file_bytes,
+        filename,
+    )
+
     extraction_seconds = perf_counter() - started_at
 
     return ExtractedInvoice(
@@ -71,11 +87,51 @@ def process_extracted_invoice(
 
 
 def process_invoice(
-    pdf_bytes: bytes,
+    file_bytes: bytes,
     filename: str,
     ai_extractor: AIExtractor,
 ) -> ProcessedInvoice:
-    """Run one invoice through PDF reading and AI extraction."""
+    """Process a PDF or image invoice using AI extraction."""
 
-    extracted = extract_invoice_text(pdf_bytes, filename)
-    return process_extracted_invoice(extracted, ai_extractor)
+    extracted = extract_invoice_text(file_bytes, filename)
+
+    return process_extracted_invoice(
+        extracted,
+        ai_extractor,
+    )
+def process_purchase_order(
+    file_bytes: bytes,
+    filename: str,
+    ai_extractor: PurchaseOrderAIExtractor,
+) -> PurchaseOrderData:
+    """Extract and process a purchase order using AI."""
+
+    po_text, _ = extract_document_text(
+        file_bytes,
+        filename,
+    )
+
+    if not po_text.strip():
+        raise ValueError(
+            "No readable text found in the purchase order."
+        )
+
+    return ai_extractor(po_text)
+def process_grn(
+    file_bytes: bytes,
+    filename: str,
+    ai_extractor: GRNAIExtractor,
+) -> GRNData:
+    """Extract and process a goods receipt note using AI."""
+
+    grn_text, _ = extract_document_text(
+        file_bytes,
+        filename,
+    )
+
+    if not grn_text.strip():
+        raise ValueError(
+            "No readable text found in the GRN."
+        )
+
+    return ai_extractor(grn_text)

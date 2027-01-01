@@ -81,28 +81,17 @@ def compare_invoice_fields(
 def field_accuracy_percent(
     comparisons: list[FieldComparison],
 ) -> float:
-    """Calculate agreement for core invoice fields."""
+    """Calculate agreement across all compared invoice fields."""
 
-    excluded_fields = {
-        "products_services_summary",
-        "confidence_notes",
-    }
-
-    relevant_comparisons = [
-        comparison
-        for comparison in comparisons
-        if comparison.field_name not in excluded_fields
-    ]
-
-    if not relevant_comparisons:
+    if not comparisons:
         return 0.0
 
     correct_fields = sum(
         comparison.correct
-        for comparison in relevant_comparisons
+        for comparison in comparisons
     )
 
     return round(
-        correct_fields / len(relevant_comparisons) * 100,
+        correct_fields / len(comparisons) * 100,
         2,
     )

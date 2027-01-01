@@ -17,16 +17,18 @@ from invoice_processor.ai_extractor import (
     extract_grn_with_ai,
 ) # noqa: E402
 from invoice_processor.config import load_settings  # noqa: E402
-from invoice_processor.database import (
+from invoice_processor.database import (  # noqa: E402
     find_previous_invoice,
     save_invoice_history,
 )
+from invoice_processor.anomaly_detector import detect_invoice_anomaly  # noqa: E402
 from invoice_processor.customer_profiles import (  # noqa: E402
     CUSTOMER_PROFILES,
     CustomerProfile,
 )
 from invoice_processor.duplicate_detector import (  # noqa: E402
     find_duplicate_invoices,
+    find_semantic_duplicates,
 )
 from invoice_processor.exporters import (  # noqa: E402
     to_accuracy_csv_bytes,
@@ -909,26 +911,65 @@ def main() -> None:
                     "Upload and extract at least one invoice, "
                     "one purchase order and one GRN to run reconciliation."
                 )
-            duplicates = find_duplicate_invoices(
-                reviewed_results
-            )
+            
+            duplicates = find_duplicate_invoices(reviewed_results)
+            semantic_duplicates = find_semantic_duplicates(reviewed_results)
 
             st.subheader("Duplicate invoice check")
 
             if duplicates:
                 for duplicate in duplicates:
                     st.warning(
-                        f"Possible duplicate: "
-                        f"{duplicate.duplicate_filename} matches "
-                        f"{duplicate.original_filename}. "
-                        "They have the same supplier identity "
-                        "and invoice number."
+                        f"Exact duplicate: {duplicate.duplicate_filename} "
+                        f"matches {duplicate.original_filename}. "
+                        "Same supplier identity and invoice number."
                     )
             else:
-                st.success(
-                    "No duplicate invoices were detected "
-                    "in this batch."
-                )
+                st.success("No exact duplicate invoices detected.")
+
+            st.subheader("Semantic duplicate check")
+
+            if semantic_duplicates:
+                for duplicate in semantic_duplicates:
+                    st.warning(
+                        f"Possible semantic duplicate: "
+                        f"{duplicate.duplicate_filename} matches "
+                        f"{duplicate.original_filename}. "
+                        f"Similarity: {duplicate.similarity:.2%}"
+                    )
+            else:
+                st.success("No semantic duplicates detected.")
+
+            # Detect unusual invoice patterns using saved invoice history.
+            st.subheader("Invoice anomaly detection")
+            st.caption(
+                "Isolation Forest compares invoice amounts and line-item "
+                "counts with saved history. An anomaly is a review signal, "
+                "not proof of fraud."
+            )
+
+            for reviewed in reviewed_results:
+                anomaly = detect_invoice_anomaly(reviewed.invoice)
+
+                if anomaly.status == "insufficient_history":
+                    st.info(
+                        f"{reviewed.source_filename}: {anomaly.message}"
+                    )
+                elif anomaly.status == "invalid_invoice":
+                    st.warning(
+                        f"{reviewed.source_filename}: {anomaly.message}"
+                    )
+                elif anomaly.is_anomaly:
+                    st.warning(
+                        f"{reviewed.source_filename}: {anomaly.message} "
+                        f"Anomaly score: {anomaly.anomaly_score}"
+                    )
+                else:
+                    st.success(
+                        f"{reviewed.source_filename}: {anomaly.message} "
+                        f"Anomaly score: {anomaly.anomaly_score}"
+                    )
+
             # Check previously saved invoices in SQLite history.
             st.subheader("Previous invoice history")
 

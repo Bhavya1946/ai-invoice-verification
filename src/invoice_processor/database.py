@@ -1,4 +1,3 @@
-
 """SQLite database for persistent invoice history."""
 
 import sqlite3
@@ -9,7 +8,6 @@ from pathlib import Path
 from .models import InvoiceData
 
 
-# Store the database in the project root.
 DATABASE_PATH = (
     Path(__file__).resolve().parents[2]
     / "invoice_history.db"
@@ -96,6 +94,21 @@ def initialize_database() -> None:
         )
 
 
+def _row_to_record(row: sqlite3.Row) -> InvoiceHistoryRecord:
+    """Convert a database row into an invoice history record."""
+
+    return InvoiceHistoryRecord(
+        id=row["id"],
+        source_filename=row["source_filename"],
+        invoice=InvoiceData.model_validate_json(
+            row["invoice_json"]
+        ),
+        verification_status=row["verification_status"],
+        payment_status=row["payment_status"],
+        created_at=row["created_at"],
+    )
+
+
 def find_previous_invoice(
     invoice: InvoiceData,
 ) -> InvoiceHistoryRecord | None:
@@ -136,16 +149,29 @@ def find_previous_invoice(
     if row is None:
         return None
 
-    return InvoiceHistoryRecord(
-        id=row["id"],
-        source_filename=row["source_filename"],
-        invoice=InvoiceData.model_validate_json(
-            row["invoice_json"]
-        ),
-        verification_status=row["verification_status"],
-        payment_status=row["payment_status"],
-        created_at=row["created_at"],
-    )
+    return _row_to_record(row)
+
+
+def get_invoice_history() -> list[InvoiceHistoryRecord]:
+    """Retrieve all previously saved invoices for analysis."""
+
+    initialize_database()
+
+    with sqlite3.connect(DATABASE_PATH) as connection:
+        connection.row_factory = sqlite3.Row
+
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM invoice_history
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+    return [
+        _row_to_record(row)
+        for row in rows
+    ]
 
 
 def save_invoice_history(

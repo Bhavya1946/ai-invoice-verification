@@ -1,9 +1,16 @@
+
 """Typed data models shared across the application."""
 
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+)
 
 
 class InvoiceLineItem(BaseModel):
@@ -27,10 +34,18 @@ class InvoiceLineItem(BaseModel):
 class InvoiceData(BaseModel):
     """The structured fields requested from the AI model."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
 
     supplier_name: str | None = None
-    supplier_tax_id: str | None = None
+
+    supplier_tax_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("supplier_tax_id", "tax_id"),
+    )
+
     invoice_number: str | None = None
     invoice_date: date | None = None
     due_date: date | None = None
@@ -39,6 +54,7 @@ class InvoiceData(BaseModel):
     tax_amount: float | None = None
     total_amount: float | None = None
     purchase_order_number: str | None = None
+
     products_services_summary: str | None = Field(
         default=None,
         description=(
@@ -103,6 +119,8 @@ class ProcessedInvoice(BaseModel):
     processing_metrics: ProcessingMetrics = Field(
         default_factory=ProcessingMetrics
     )
+
+
 class PurchaseOrderLineItem(BaseModel):
     """One item extracted from a purchase order."""
 
@@ -136,6 +154,8 @@ class PurchaseOrderData(BaseModel):
     @classmethod
     def normalize_currency(cls, value: str | None) -> str | None:
         return value.strip().upper() if value else None
+
+
 class GRNLineItem(BaseModel):
     """One item recorded in a goods receipt note."""
 

@@ -1,16 +1,43 @@
 
-"""Rule-based three-way reconciliation for invoices, POs and GRNs."""
+"""Semantic three-way reconciliation for invoices, POs and GRNs."""
 
 from difflib import SequenceMatcher
+from functools import lru_cache
+
+from sentence_transformers import SentenceTransformer
+
+
+@lru_cache(maxsize=1)
+def _get_model():
+    return SentenceTransformer("all-MiniLM-L6-v2")
 
 
 def _normalize(value):
-    """Normalize text before comparing values."""
     return " ".join(str(value or "").lower().strip().split())
 
 
+def _similarity(description, candidate):
+    """Compare descriptions semantically, with text fallback."""
+
+    try:
+        model = _get_model()
+        embeddings = model.encode(
+            [description, candidate],
+            normalize_embeddings=True,
+        )
+        return float(embeddings[0] @ embeddings[1])
+
+    except Exception:
+        return SequenceMatcher(
+            None,
+            _normalize(description),
+            _normalize(candidate),
+        ).ratio()
+
+
 def _find_matching_item(description, items, used_indices):
-    """Find the closest unused line item by description."""
+    """Find the closest unused line item."""
+
     best_index = None
     best_score = 0.0
 
@@ -18,11 +45,7 @@ def _find_matching_item(description, items, used_indices):
         if index in used_indices:
             continue
 
-        score = SequenceMatcher(
-            None,
-            _normalize(description),
-            _normalize(item.description),
-        ).ratio()
+        score = _similarity(description, item.description)
 
         if score > best_score:
             best_score = score
@@ -41,7 +64,6 @@ def reconcile_documents(invoice, purchase_order, grn):
     checks = []
     issues = []
 
-    # 1. Check supplier names.
     supplier_match = (
         _normalize(invoice.supplier_name)
         == _normalize(purchase_order.supplier_name)
@@ -56,7 +78,6 @@ def reconcile_documents(invoice, purchase_order, grn):
     if not supplier_match:
         issues.append("Supplier names do not match.")
 
-    # 2. Check purchase order references.
     invoice_po = _normalize(invoice.purchase_order_number)
     po_number = _normalize(purchase_order.purchase_order_number)
     grn_po = _normalize(grn.purchase_order_number)
@@ -71,12 +92,12 @@ def reconcile_documents(invoice, purchase_order, grn):
     if not po_match:
         issues.append("Purchase order references do not match.")
 
-    # 3. Compare line items.
     used_po = set()
     used_grn = set()
     item_results = []
 
     for invoice_item in invoice.line_items:
+
         po_item, po_score = _find_matching_item(
             invoice_item.description,
             purchase_order.line_items,
@@ -115,6 +136,7 @@ def reconcile_documents(invoice, purchase_order, grn):
         if grn_item is None:
             item_status = "FAIL"
             details.append("Item missing from GRN.")
+
         elif (
             invoice_item.quantity is not None
             and grn_item.quantity_received is not None
@@ -132,11 +154,12 @@ def reconcile_documents(invoice, purchase_order, grn):
             "description": invoice_item.description,
             "po_match": po_item.description if po_item else "Not found",
             "grn_match": grn_item.description if grn_item else "Not found",
+            "po_similarity": round(po_score, 3) if po_score is not None else None,
+            "grn_similarity": round(grn_score, 3) if grn_score is not None else None,
             "status": item_status,
             "details": " ".join(details) if details else "All checks passed.",
         })
 
-    # 4. Compare invoice and PO total amounts.
     if (
         invoice.total_amount is not None
         and purchase_order.total_amount is not None

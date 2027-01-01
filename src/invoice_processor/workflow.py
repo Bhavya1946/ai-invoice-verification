@@ -1,4 +1,3 @@
-
 """Framework-independent invoice processing workflow."""
 
 from collections.abc import Callable
@@ -14,6 +13,7 @@ from .models import (
     GRNData,
 )
 from .document_extractor import extract_document_text
+from .pdf_extractor import extract_text_from_pdf_with_method
 
 
 AIExtractor = Callable[
@@ -38,10 +38,15 @@ def extract_invoice_text(
 
     started_at = perf_counter()
 
-    text, extraction_method = extract_document_text(
-        file_bytes,
-        filename,
-    )
+    if filename.lower().endswith(".pdf"):
+        text, extraction_method = extract_text_from_pdf_with_method(
+            file_bytes
+        )
+    else:
+        text, extraction_method = extract_document_text(
+            file_bytes,
+            filename,
+        )
 
     extraction_seconds = perf_counter() - started_at
 
@@ -99,6 +104,8 @@ def process_invoice(
         extracted,
         ai_extractor,
     )
+
+
 def process_purchase_order(
     file_bytes: bytes,
     filename: str,
@@ -117,6 +124,8 @@ def process_purchase_order(
         )
 
     return ai_extractor(po_text)
+
+
 def process_grn(
     file_bytes: bytes,
     filename: str,

@@ -1,4 +1,3 @@
-
 """Local OCR extraction for scanned PDFs and image documents."""
 
 import os
@@ -37,7 +36,7 @@ def _run_ocr(
     document_bytes: bytes,
     filetype: str,
     *,
-    languages: str = "eng",
+    languages: str = "eng+ron",
     dpi: int = 300,
     tessdata_path: str | Path | None = None,
 ) -> str:
@@ -104,7 +103,7 @@ def _run_ocr(
 def extract_text_with_ocr(
     pdf_bytes: bytes,
     *,
-    languages: str = "eng",
+    languages: str = "eng+ron",
     dpi: int = 300,
     tessdata_path: str | Path | None = None,
 ) -> str:
@@ -122,7 +121,7 @@ def extract_text_with_ocr(
 def extract_text_from_image_with_ocr(
     image_bytes: bytes,
     *,
-   languages: str = "eng",
+    languages: str = "eng+ron",
     dpi: int = 300,
     tessdata_path: str | Path | None = None,
 ) -> str:
@@ -134,8 +133,6 @@ def extract_text_from_image_with_ocr(
     try:
         with Image.open(BytesIO(image_bytes)) as image:
             image.load()
-
-            # Convert the image into a consistent PNG format.
             image = image.convert("RGB")
 
             image_buffer = BytesIO()

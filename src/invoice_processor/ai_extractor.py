@@ -1,6 +1,6 @@
 
 """Structured invoice, purchase order and GRN extraction."""
-
+import json
 from time import perf_counter
 
 from google import genai
@@ -357,7 +357,17 @@ def extract_grn_with_ai(
         if not response.text:
             raise ValueError("Gemini did not return GRN data.")
 
-        return GRNData.model_validate_json(response.text)
+        data = json.loads(response.text)
+
+        if not isinstance(data, dict):
+            raise ValueError("Invalid GRN JSON structure.")
+
+        if "items" in data and "line_items" not in data:
+            data["line_items"] = data.pop("items")
+        else:
+            data.pop("items", None)
+
+        return GRNData.model_validate(data)
 
     except Exception as exc:
         raise AIExtractionError(
